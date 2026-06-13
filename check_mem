@@ -1,0 +1,149 @@
+#include <Arduino.h>
+#include <esp_heap_caps.h>    /* heap_caps_get_*() — 영역별 Heap 조회 */
+#include <esp_flash.h>        /* esp_flash_get_size()                  */
+
+#define SERIAL_BAUD  115200
+#define REPEAT_SEC   0        /* 0 = 한 번만 출력 / 양수 = 반복 간격(초) */
+
+#define LINE  "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+#define THIN  "─────────────────────────────────────────────────"
+
+static void section(const char* title)
+{
+  Serial.println(THIN);
+  Serial.printf("  ▶ %s\r\n", title);
+  Serial.println(THIN);
+}
+
+/* ── [STEP 1]  내부 Heap (DRAM) ─────────────────────────── */
+
+static void printHeap(void)
+{
+  section("내부 Heap  (DRAM)");
+
+  uint32_t total   = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+  uint32_t free_   = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  uint32_t used    = total - free_;
+  uint32_t minFree = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+
+  Serial.printf("  전체         : %7lu bytes  (%5.1f KB)\r\n", total,   total   / 1024.0f);
+  Serial.printf("  사용 중      : %7lu bytes  (%5.1f KB)\r\n", used,    used    / 1024.0f);
+  Serial.printf("  여유         : %7lu bytes  (%5.1f KB)\r\n", free_,   free_   / 1024.0f);
+  Serial.printf("  최저 여유    : %7lu bytes  (%5.1f KB)  ← 부팅 후 최솟값\r\n",
+                minFree, minFree / 1024.0f);
+  Serial.printf("  최대 연속    : %7lu bytes  (%5.1f KB)  ← malloc 가능 최대\r\n",
+                largest, largest / 1024.0f);
+}
+
+/* ── [STEP 2]  DMA 가능 Heap ────────────────────────────── */
+
+static void printDmaHeap(void)
+{
+  section("DMA 가능 Heap");
+
+  uint32_t total   = heap_caps_get_total_size(MALLOC_CAP_DMA);
+  uint32_t free_   = heap_caps_get_free_size(MALLOC_CAP_DMA);
+  uint32_t used    = total - free_;
+  uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+
+  Serial.printf("  전체         : %7lu bytes  (%5.1f KB)\r\n", total,   total   / 1024.0f);
+  Serial.printf("  사용 중      : %7lu bytes  (%5.1f KB)\r\n", used,    used    / 1024.0f);
+  Serial.printf("  여유         : %7lu bytes  (%5.1f KB)\r\n", free_,   free_   / 1024.0f);
+  Serial.printf("  최대 연속    : %7lu bytes  (%5.1f KB)\r\n", largest, largest / 1024.0f);
+}
+
+/* ── [STEP 3]  PSRAM (외부 OPI PSRAM) ──────────────────── */
+
+static void printPsram(void)
+{
+  section("PSRAM  (외부 OPI PSRAM)");
+
+#if CONFIG_SPIRAM
+  uint32_t total   = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+  uint32_t free_   = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  uint32_t used    = total - free_;
+  uint32_t minFree = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+  uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+
+  Serial.printf("  전체         : %7lu bytes  (%6.1f KB  /  %.1f MB)\r\n",
+                total, total / 1024.0f, total / (1024.0f * 1024.0f));
+  Serial.printf("  사용 중      : %7lu bytes  (%6.1f KB)\r\n", used,    used    / 1024.0f);
+  Serial.printf("  여유         : %7lu bytes  (%6.1f KB)\r\n", free_,   free_   / 1024.0f);
+  Serial.printf("  최저 여유    : %7lu bytes  (%6.1f KB)  ← 부팅 후 최솟값\r\n",
+                minFree, minFree / 1024.0f);
+  Serial.printf("  최대 연속    : %7lu bytes  (%6.1f KB)\r\n", largest, largest / 1024.0f);
+#else
+  Serial.println("  ※ 미감지 — Tools → PSRAM → OPI PSRAM 설정 후 재업로드");
+#endif
+}
+
+/* ── [STEP 4]  Flash ────────────────────────────────────── */
+
+static void printFlash(void)
+{
+  section("Flash");
+
+  uint32_t flashTotal  = ESP.getFlashChipSize();
+  uint32_t sketchSize  = ESP.getSketchSize();
+  uint32_t sketchFree  = ESP.getFreeSketchSpace();
+
+  Serial.printf("  전체         : %7lu bytes  (%4.0f MB)\r\n",
+                flashTotal, flashTotal / (1024.0f * 1024.0f));
+  Serial.printf("  스케치 크기  : %7lu bytes  (%5.1f KB)\r\n",
+                sketchSize, sketchSize / 1024.0f);
+  Serial.printf("  스케치 여유  : %7lu bytes  (%5.1f KB)\r\n",
+                sketchFree, sketchFree / 1024.0f);
+}
+
+/* ── [STEP 5]  메모리 맵 요약 ───────────────────────────── */
+
+static void printMemoryMap(void)
+{
+  section("메모리 맵  (ESP32-S3 주요 영역)");
+
+  Serial.println("  영역              시작 주소    크기");
+  Serial.println("  ────────────────────────────────────────────");
+  Serial.println("  IROM (Flash 코드) 0x42000000   최대 4 MB");
+  Serial.println("  DROM (Flash 데이터)0x3C000000  최대 4 MB");
+  Serial.println("  IRAM (명령 캐시)  0x40370000    384 KB");
+  Serial.println("  DRAM (내부 SRAM)  0x3FC88000    320 KB");
+  Serial.println("  PSRAM (OPI)       0x3C000000   N8R2: 2 MB / N16R8: 8 MB");
+  Serial.println("  RTC SLOW MEM      0x50000000      8 KB");
+  Serial.println("  RTC FAST MEM      0x600FE000      8 KB");
+}
+
+/* ── 전체 출력 ──────────────────────────────────────────── */
+
+static void printMemoryCheck(void)
+{
+  Serial.println();
+  Serial.println(LINE);
+  Serial.println("     ESP32-S3 DevKitC-1  /  메모리 용량 체크");
+  Serial.println(LINE);
+  printHeap();
+  printDmaHeap();
+  printPsram();
+  printFlash();
+  printMemoryMap();
+  Serial.println(THIN);
+  Serial.println();
+}
+void setup(void)
+{
+  Serial.begin(SERIAL_BAUD);
+  while (!Serial) delay(10);
+  delay(1000);
+  Serial.println("=== BOOT OK ===");   // 이게 찍히면 크래시는 이후 발생
+  printMemoryCheck();
+}
+
+void loop(void)
+{
+#if REPEAT_SEC > 0
+  delay((uint32_t)REPEAT_SEC * 1000UL);
+  printMemoryCheck();
+#else
+  delay(portMAX_DELAY);
+#endif
+}
